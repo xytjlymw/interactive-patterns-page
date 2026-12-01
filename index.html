@@ -70,7 +70,7 @@
     .hud-group {
       display: flex;
       align-items: center;
-      gap: 16px;
+      gap: 14px;
       flex-wrap: wrap;
     }
 
@@ -98,11 +98,11 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
-      min-width: 130px;
+      min-width: 126px;
     }
 
     .hp-bar {
-      width: 140px;
+      width: 132px;
       height: 10px;
       background: rgba(255, 255, 255, 0.1);
       border-radius: 999px;
@@ -155,8 +155,9 @@
 
     .hud-actions {
       display: flex;
-      gap: 8px;
+      gap: 6px;
       align-items: center;
+      flex-wrap: wrap;
     }
 
     .icon-btn {
@@ -164,8 +165,8 @@
       color: var(--text);
       border: 1px solid rgba(148, 163, 184, 0.28);
       border-radius: 10px;
-      padding: 7px 12px;
-      font-size: 13px;
+      padding: 6px 10px;
+      font-size: 12px;
       font-weight: 600;
       cursor: pointer;
       transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
@@ -178,6 +179,10 @@
 
     .icon-btn:active {
       transform: scale(0.96);
+    }
+
+    .icon-btn.muted {
+      opacity: 0.55;
     }
 
     .stage-wrap {
@@ -398,7 +403,7 @@
         font-size: 15px;
       }
       .hp-bar {
-        width: 100px;
+        width: 96px;
       }
       .footer-tip {
         display: none;
@@ -434,6 +439,7 @@
       </div>
 
       <div class="hud-actions">
+        <button class="icon-btn" id="bgmBtn" title="开关背景音乐">🎵 音乐</button>
         <button class="icon-btn" id="soundBtn" title="开关音效">🔊 音效</button>
         <button class="icon-btn" id="pauseBtn" title="暂停游戏">⏸ 暂停</button>
         <button class="icon-btn" id="restartBtn" title="重新开始">↻ 重开</button>
@@ -465,7 +471,7 @@
       </div>
     </div>
 
-    <div class="footer-tip">提示：按 P / Esc 暂停，按 R 快速重开；击毁敌军坦克有概率掉落强力补给。</div>
+    <div class="footer-tip">提示：按 P / Esc 暂停，按 R 快速重开，按 M 开关背景音乐；击毁敌军坦克有概率掉落强力补给。</div>
   </div>
 
   <script>
@@ -490,6 +496,7 @@
       const overlayTitle = document.getElementById('overlayTitle');
       const overlayDesc = document.getElementById('overlayDesc');
       const startBtn = document.getElementById('startBtn');
+      const bgmBtn = document.getElementById('bgmBtn');
       const soundBtn = document.getElementById('soundBtn');
       const pauseBtn = document.getElementById('pauseBtn');
       const restartBtn = document.getElementById('restartBtn');
@@ -499,15 +506,27 @@
       const joyKnob = document.getElementById('joyKnob');
       const fireBtn = document.getElementById('fireBtn');
 
-      // Audio Synthesizer (Web Audio API)
-      let soundEnabled = true;
+      // ============================================================
+      // Audio Engine: Lively Arcade Synthwave BGM + Layered SFX
+      // ============================================================
+      let sfxEnabled = true;
+      let bgmEnabled = true;
       let audioCtx = null;
+      let noiseBuffer = null;
 
       function ensureAudio() {
-        if (!soundEnabled) return null;
         if (!audioCtx) {
           const Ctx = window.AudioContext || window.webkitAudioContext;
-          if (Ctx) audioCtx = new Ctx();
+          if (Ctx) {
+            audioCtx = new Ctx();
+            // Create reusable white noise buffer for snare, hi-hat, explosions
+            const len = audioCtx.sampleRate * 1.0;
+            noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+            const data = noiseBuffer.getChannelData(0);
+            for (let i = 0; i < len; i++) {
+              data[i] = Math.random() * 2 - 1;
+            }
+          }
         }
         if (audioCtx && audioCtx.state === 'suspended') {
           audioCtx.resume();
@@ -515,64 +534,363 @@
         return audioCtx;
       }
 
+      function midiToFreq(m) {
+        return 440 * Math.pow(2, (m - 69) / 12);
+      }
+
+      // 64-step (4-bar) energetic arcade tank theme in D minor (136 BPM)
+      const BGM_BPM = 136;
+      const STEP_DUR = 60 / BGM_BPM / 4; // 16th note
+      let bgmTimer = null;
+      let bgmStep = 0;
+      let nextNoteTime = 0;
+
+      // 0 = rest; MIDI notes for catchy heroic synth-arcade melody
+      const LEAD_PATTERN = [
+        // Bar 1 (Dm)
+        62, 0, 65, 0, 69, 0, 65, 69, 74, 0, 72, 0, 69, 0, 65, 0,
+        // Bar 2 (Bb -> C)
+        70, 0, 69, 0, 65, 0, 62, 0, 64, 0, 67, 0, 72, 0, 67, 0,
+        // Bar 3 (Dm -> F)
+        74, 0, 74, 72, 69, 0, 65, 0, 69, 0, 72, 0, 77, 0, 76, 74,
+        // Bar 4 (C -> A7 turnaround)
+        72, 0, 70, 0, 69, 0, 67, 0, 69, 0, 64, 67, 69, 0, 61, 0
+      ];
+
+      // Driving octave bassline (Dm - Bb - C - A)
+      const BASS_PATTERN = [
+        // Bar 1 (Dm)
+        38, 50, 38, 50, 38, 50, 41, 50, 38, 50, 38, 50, 45, 50, 41, 50,
+        // Bar 2 (Bb -> C)
+        34, 46, 34, 46, 34, 46, 38, 46, 36, 48, 36, 48, 40, 48, 43, 48,
+        // Bar 3 (Dm -> F)
+        38, 50, 38, 50, 41, 53, 41, 53, 41, 53, 45, 53, 41, 53, 45, 53,
+        // Bar 4 (C -> A)
+        36, 48, 36, 48, 40, 48, 36, 48, 33, 45, 33, 45, 37, 45, 40, 45
+      ];
+
+      // Sparkly offbeat arpeggio chords
+      const ARP_PATTERN = [
+        57, 62, 65, 62, 57, 62, 65, 62, 57, 62, 65, 69, 65, 62, 57, 62,
+        58, 62, 65, 62, 58, 62, 65, 62, 60, 64, 67, 64, 60, 64, 67, 72,
+        57, 62, 65, 69, 65, 62, 57, 62, 60, 65, 69, 72, 69, 65, 60, 65,
+        60, 64, 67, 72, 67, 64, 60, 64, 57, 61, 64, 69, 64, 61, 57, 61
+      ];
+
+      function scheduleBgmStep(step, t) {
+        if (!audioCtx || !bgmEnabled || state !== 'playing') return;
+
+        // 1. Kick drum (4-on-the-floor + syncopation)
+        if (step % 4 === 0 || step % 16 === 14) {
+          const osc = audioCtx.createOscillator();
+          const g = audioCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(145, t);
+          osc.frequency.exponentialRampToValueAtTime(42, t + 0.09);
+          g.gain.setValueAtTime(0.16, t);
+          g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+          osc.connect(g);
+          g.connect(audioCtx.destination);
+          osc.start(t);
+          osc.stop(t + 0.12);
+        }
+
+        // 2. Crisp Snare on beats 2 and 4
+        if (step % 8 === 4 && noiseBuffer) {
+          const src = audioCtx.createBufferSource();
+          src.buffer = noiseBuffer;
+          const filter = audioCtx.createBiquadFilter();
+          filter.type = 'highpass';
+          filter.frequency.value = 1100;
+          const g = audioCtx.createGain();
+          g.gain.setValueAtTime(0.08, t);
+          g.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+          src.connect(filter);
+          filter.connect(g);
+          g.connect(audioCtx.destination);
+          src.start(t);
+          src.stop(t + 0.09);
+        }
+
+        // 3. Hi-hat on offbeat 8ths
+        if (step % 2 === 1 && noiseBuffer) {
+          const src = audioCtx.createBufferSource();
+          src.buffer = noiseBuffer;
+          const filter = audioCtx.createBiquadFilter();
+          filter.type = 'highpass';
+          filter.frequency.value = 6500;
+          const g = audioCtx.createGain();
+          g.gain.setValueAtTime(step % 4 === 2 ? 0.045 : 0.025, t);
+          g.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
+          src.connect(filter);
+          filter.connect(g);
+          g.connect(audioCtx.destination);
+          src.start(t);
+          src.stop(t + 0.035);
+        }
+
+        // 4. Driving Bass
+        const bassNote = BASS_PATTERN[step];
+        if (bassNote > 0) {
+          const osc = audioCtx.createOscillator();
+          const filter = audioCtx.createBiquadFilter();
+          const g = audioCtx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(midiToFreq(bassNote), t);
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(620, t);
+          filter.frequency.exponentialRampToValueAtTime(220, t + STEP_DUR * 0.9);
+          g.gain.setValueAtTime(0.075, t);
+          g.gain.exponentialRampToValueAtTime(0.001, t + STEP_DUR * 0.92);
+          osc.connect(filter);
+          filter.connect(g);
+          g.connect(audioCtx.destination);
+          osc.start(t);
+          osc.stop(t + STEP_DUR * 0.95);
+        }
+
+        // 5. Arpeggio sparkle (every 2nd step)
+        if (step % 2 === 0) {
+          const arpNote = ARP_PATTERN[step];
+          const osc = audioCtx.createOscillator();
+          const g = audioCtx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(midiToFreq(arpNote), t);
+          g.gain.setValueAtTime(0.03, t);
+          g.gain.exponentialRampToValueAtTime(0.001, t + STEP_DUR * 1.4);
+          osc.connect(g);
+          g.connect(audioCtx.destination);
+          osc.start(t);
+          osc.stop(t + STEP_DUR * 1.45);
+        }
+
+        // 6. Heroic Lead Melody
+        const leadNote = LEAD_PATTERN[step];
+        if (leadNote > 0) {
+          const osc = audioCtx.createOscillator();
+          const filter = audioCtx.createBiquadFilter();
+          const g = audioCtx.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(midiToFreq(leadNote), t);
+          filter.type = 'lowpass';
+          filter.frequency.value = 2400;
+          const dur = STEP_DUR * 1.7;
+          g.gain.setValueAtTime(0.001, t);
+          g.gain.linearRampToValueAtTime(0.055, t + 0.012);
+          g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+          osc.connect(filter);
+          filter.connect(g);
+          g.connect(audioCtx.destination);
+          osc.start(t);
+          osc.stop(t + dur + 0.01);
+        }
+      }
+
+      function startBgm() {
+        const ac = ensureAudio();
+        if (!ac || !bgmEnabled) return;
+        if (bgmTimer) return;
+        nextNoteTime = ac.currentTime + 0.05;
+        bgmTimer = setInterval(() => {
+          if (!audioCtx || !bgmEnabled || state !== 'playing') return;
+          while (nextNoteTime < audioCtx.currentTime + 0.12) {
+            scheduleBgmStep(bgmStep, nextNoteTime);
+            nextNoteTime += STEP_DUR;
+            bgmStep = (bgmStep + 1) % LEAD_PATTERN.length;
+          }
+        }, 25);
+      }
+
+      function stopBgm() {
+        if (bgmTimer) {
+          clearInterval(bgmTimer);
+          bgmTimer = null;
+        }
+      }
+
       function playSound(type) {
+        if (!sfxEnabled) return;
         const ac = ensureAudio();
         if (!ac) return;
         const now = ac.currentTime;
-        const osc = ac.createOscillator();
-        const gain = ac.createGain();
-        osc.connect(gain);
-        gain.connect(ac.destination);
 
         if (type === 'shoot') {
+          // Punchy cannon thump + gunpowder crack
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
           osc.type = 'triangle';
-          osc.frequency.setValueAtTime(420, now);
-          osc.frequency.exponentialRampToValueAtTime(110, now + 0.09);
-          gain.gain.setValueAtTime(0.14, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+          osc.frequency.setValueAtTime(220, now);
+          osc.frequency.exponentialRampToValueAtTime(52, now + 0.11);
+          g.gain.setValueAtTime(0.22, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+          osc.connect(g);
+          g.connect(ac.destination);
           osc.start(now);
-          osc.stop(now + 0.09);
+          osc.stop(now + 0.13);
+
+          if (noiseBuffer) {
+            const src = ac.createBufferSource();
+            src.buffer = noiseBuffer;
+            const flt = ac.createBiquadFilter();
+            flt.type = 'bandpass';
+            flt.frequency.value = 1400;
+            const ng = ac.createGain();
+            ng.gain.setValueAtTime(0.11, now);
+            ng.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+            src.connect(flt);
+            flt.connect(ng);
+            ng.connect(ac.destination);
+            src.start(now);
+            src.stop(now + 0.07);
+          }
         } else if (type === 'enemyShoot') {
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
           osc.type = 'sawtooth';
-          osc.frequency.setValueAtTime(260, now);
-          osc.frequency.exponentialRampToValueAtTime(85, now + 0.09);
-          gain.gain.setValueAtTime(0.08, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+          osc.frequency.setValueAtTime(340, now);
+          osc.frequency.exponentialRampToValueAtTime(110, now + 0.08);
+          g.gain.setValueAtTime(0.075, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+          osc.connect(g);
+          g.connect(ac.destination);
           osc.start(now);
           osc.stop(now + 0.09);
-        } else if (type === 'hit') {
-          osc.type = 'square';
-          osc.frequency.setValueAtTime(180, now);
-          osc.frequency.exponentialRampToValueAtTime(60, now + 0.07);
-          gain.gain.setValueAtTime(0.11, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+        } else if (type === 'hitBrick') {
+          if (noiseBuffer) {
+            const src = ac.createBufferSource();
+            src.buffer = noiseBuffer;
+            const flt = ac.createBiquadFilter();
+            flt.type = 'lowpass';
+            flt.frequency.value = 900;
+            const g = ac.createGain();
+            g.gain.setValueAtTime(0.14, now);
+            g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+            src.connect(flt);
+            flt.connect(g);
+            g.connect(ac.destination);
+            src.start(now);
+            src.stop(now + 0.09);
+          }
+        } else if (type === 'hitSteel') {
+          // Metallic ricochet ping
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(1180, now);
+          osc.frequency.exponentialRampToValueAtTime(640, now + 0.09);
+          g.gain.setValueAtTime(0.11, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+          osc.connect(g);
+          g.connect(ac.destination);
           osc.start(now);
-          osc.stop(now + 0.07);
-        } else if (type === 'explode') {
-          osc.type = 'sawtooth';
-          osc.frequency.setValueAtTime(130, now);
-          osc.frequency.exponentialRampToValueAtTime(28, now + 0.28);
-          gain.gain.setValueAtTime(0.22, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-          osc.start(now);
-          osc.stop(now + 0.28);
-        } else if (type === 'powerup') {
+          osc.stop(now + 0.1);
+        } else if (type === 'shieldHit') {
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
           osc.type = 'sine';
           osc.frequency.setValueAtTime(520, now);
-          osc.frequency.setValueAtTime(720, now + 0.06);
-          osc.frequency.setValueAtTime(980, now + 0.12);
-          gain.gain.setValueAtTime(0.13, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+          osc.frequency.exponentialRampToValueAtTime(1040, now + 0.11);
+          g.gain.setValueAtTime(0.12, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+          osc.connect(g);
+          g.connect(ac.destination);
           osc.start(now);
-          osc.stop(now + 0.22);
+          osc.stop(now + 0.13);
+        } else if (type === 'hit') {
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(170, now);
+          osc.frequency.exponentialRampToValueAtTime(65, now + 0.08);
+          g.gain.setValueAtTime(0.13, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+          osc.connect(g);
+          g.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + 0.09);
+        } else if (type === 'explode') {
+          // Deep sub-bass boom + filtered rumble
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(115, now);
+          osc.frequency.exponentialRampToValueAtTime(24, now + 0.34);
+          g.gain.setValueAtTime(0.28, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+          osc.connect(g);
+          g.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + 0.36);
+
+          if (noiseBuffer) {
+            const src = ac.createBufferSource();
+            src.buffer = noiseBuffer;
+            const flt = ac.createBiquadFilter();
+            flt.type = 'lowpass';
+            flt.frequency.setValueAtTime(1100, now);
+            flt.frequency.exponentialRampToValueAtTime(140, now + 0.34);
+            const ng = ac.createGain();
+            ng.gain.setValueAtTime(0.22, now);
+            ng.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+            src.connect(flt);
+            flt.connect(ng);
+            ng.connect(ac.destination);
+            src.start(now);
+            src.stop(now + 0.36);
+          }
+        } else if (type === 'powerup') {
+          const notes = [523.25, 659.25, 783.99, 1046.5];
+          notes.forEach((freq, idx) => {
+            const osc = ac.createOscillator();
+            const g = ac.createGain();
+            osc.type = 'triangle';
+            const st = now + idx * 0.045;
+            osc.frequency.setValueAtTime(freq, st);
+            g.gain.setValueAtTime(0.13, st);
+            g.gain.exponentialRampToValueAtTime(0.001, st + 0.14);
+            osc.connect(g);
+            g.connect(ac.destination);
+            osc.start(st);
+            osc.stop(st + 0.15);
+          });
+        } else if (type === 'waveClear') {
+          const notes = [440, 554.37, 659.25, 880];
+          notes.forEach((freq, idx) => {
+            const osc = ac.createOscillator();
+            const g = ac.createGain();
+            osc.type = 'square';
+            const flt = ac.createBiquadFilter();
+            flt.type = 'lowpass';
+            flt.frequency.value = 2200;
+            const st = now + idx * 0.08;
+            osc.frequency.setValueAtTime(freq, st);
+            g.gain.setValueAtTime(0.08, st);
+            g.gain.exponentialRampToValueAtTime(0.001, st + 0.22);
+            osc.connect(flt);
+            flt.connect(g);
+            g.connect(ac.destination);
+            osc.start(st);
+            osc.stop(st + 0.23);
+          });
         } else if (type === 'gameover') {
-          osc.type = 'sawtooth';
-          osc.frequency.setValueAtTime(240, now);
-          osc.frequency.linearRampToValueAtTime(70, now + 0.5);
-          gain.gain.setValueAtTime(0.18, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
-          osc.start(now);
-          osc.stop(now + 0.5);
+          const notes = [311.13, 293.66, 261.63, 196.0];
+          notes.forEach((freq, idx) => {
+            const osc = ac.createOscillator();
+            const g = ac.createGain();
+            osc.type = 'sawtooth';
+            const flt = ac.createBiquadFilter();
+            flt.type = 'lowpass';
+            flt.frequency.value = 900;
+            const st = now + idx * 0.13;
+            osc.frequency.setValueAtTime(freq, st);
+            g.gain.setValueAtTime(0.13, st);
+            g.gain.exponentialRampToValueAtTime(0.001, st + 0.25);
+            osc.connect(flt);
+            flt.connect(g);
+            g.connect(ac.destination);
+            osc.start(st);
+            osc.stop(st + 0.26);
+          });
         }
       }
 
@@ -602,14 +920,13 @@
       const touchJoy = { active: false, dx: 0, dy: 0, id: null };
       let touchFiring = false;
 
-      // Detect touch device
       if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
         touchControls.classList.add('active');
       }
 
       const player = {
         x: W / 2,
-        y: H - 80,
+        y: H - 70,
         radius: 17,
         bodyAngle: -Math.PI / 2,
         turretAngle: -Math.PI / 2,
@@ -693,6 +1010,128 @@
         }, 1900);
       }
 
+      // ============================================================
+      // Collision & Anti-Stuck Helpers
+      // ============================================================
+      function circleRectCollide(cx, cy, r, rect) {
+        const closestX = Math.max(rect.x, Math.min(cx, rect.x + rect.w));
+        const closestY = Math.max(rect.y, Math.min(cy, rect.y + rect.h));
+        const dx = cx - closestX;
+        const dy = cy - closestY;
+        return dx * dx + dy * dy < r * r;
+      }
+
+      function overlapsAnyWall(x, y, r) {
+        if (x - r < 8 || x + r > W - 8 || y - r < 8 || y + r > H - 8) return true;
+        for (const w of walls) {
+          if (circleRectCollide(x, y, r, w)) return true;
+        }
+        return false;
+      }
+
+      function canOccupy(x, y, r, ignoreEntity = null) {
+        if (overlapsAnyWall(x, y, r)) return false;
+        if (ignoreEntity !== player) {
+          const dx = x - player.x;
+          const dy = y - player.y;
+          if (Math.hypot(dx, dy) < r + player.radius - 2) return false;
+        }
+        for (const e of enemies) {
+          if (e === ignoreEntity) continue;
+          const dx = x - e.x;
+          const dy = y - e.y;
+          if (Math.hypot(dx, dy) < r + e.radius - 2) return false;
+        }
+        return true;
+      }
+
+      // Finds the nearest guaranteed wall-free & entity-free position
+      function findSafePosition(prefX, prefY, r, ignoreEntity = null) {
+        const pad = 4;
+        if (canOccupy(prefX, prefY, r + pad, ignoreEntity)) {
+          return { x: prefX, y: prefY };
+        }
+        for (let dist = 16; dist <= 400; dist += 16) {
+          const steps = 16;
+          for (let i = 0; i < steps; i++) {
+            const ang = (i / steps) * Math.PI * 2;
+            const cx = prefX + Math.cos(ang) * dist;
+            const cy = prefY + Math.sin(ang) * dist;
+            if (canOccupy(cx, cy, r + pad, ignoreEntity)) {
+              return { x: cx, y: cy };
+            }
+          }
+        }
+        // Fallback scan across tile centers
+        for (let row = 1; row < ROWS - 1; row++) {
+          for (let col = 1; col < COLS - 1; col++) {
+            const cx = col * TILE + TILE / 2;
+            const cy = row * TILE + TILE / 2;
+            if (canOccupy(cx, cy, r + pad, ignoreEntity)) {
+              return { x: cx, y: cy };
+            }
+          }
+        }
+        return { x: W / 2, y: H - 60 };
+      }
+
+      // Depenetration: if an entity somehow overlaps a wall, smoothly push it out
+      function separateFromWalls(entity) {
+        for (let iter = 0; iter < 4; iter++) {
+          let pushed = false;
+          // Keep inside arena bounds
+          if (entity.x - entity.radius < 8) { entity.x = 8 + entity.radius; pushed = true; }
+          if (entity.x + entity.radius > W - 8) { entity.x = W - 8 - entity.radius; pushed = true; }
+          if (entity.y - entity.radius < 8) { entity.y = 8 + entity.radius; pushed = true; }
+          if (entity.y + entity.radius > H - 8) { entity.y = H - 8 - entity.radius; pushed = true; }
+
+          for (const w of walls) {
+            const closestX = Math.max(w.x, Math.min(entity.x, w.x + w.w));
+            const closestY = Math.max(w.y, Math.min(entity.y, w.y + w.h));
+            let dx = entity.x - closestX;
+            let dy = entity.y - closestY;
+            const distSq = dx * dx + dy * dy;
+
+            if (distSq < entity.radius * entity.radius) {
+              if (distSq === 0) {
+                // Center is strictly inside the wall rectangle: push out toward nearest edge
+                const left = entity.x - w.x;
+                const right = (w.x + w.w) - entity.x;
+                const top = entity.y - w.y;
+                const bottom = (w.y + w.h) - entity.y;
+                const minPen = Math.min(left, right, top, bottom);
+                if (minPen === left) entity.x = w.x - entity.radius - 1;
+                else if (minPen === right) entity.x = w.x + w.w + entity.radius + 1;
+                else if (minPen === top) entity.y = w.y - entity.radius - 1;
+                else entity.y = w.y + w.h + entity.radius + 1;
+              } else {
+                const dist = Math.sqrt(distSq);
+                const overlap = entity.radius - dist + 0.5;
+                entity.x += (dx / dist) * overlap;
+                entity.y += (dy / dist) * overlap;
+              }
+              pushed = true;
+            }
+          }
+          if (!pushed) break;
+        }
+      }
+
+      function moveWithCollision(entity, vx, vy, dt) {
+        // Safety net: if entity ever starts overlapping a wall, push it free first
+        if (overlapsAnyWall(entity.x, entity.y, entity.radius)) {
+          separateFromWalls(entity);
+        }
+        const nx = entity.x + vx * dt;
+        if (canOccupy(nx, entity.y, entity.radius, entity)) {
+          entity.x = nx;
+        }
+        const ny = entity.y + vy * dt;
+        if (canOccupy(entity.x, ny, entity.radius, entity)) {
+          entity.y = ny;
+        }
+      }
+
       function buildMap(waveNum) {
         walls = [];
         const pattern = MAPS[(waveNum - 1) % MAPS.length];
@@ -721,6 +1160,15 @@
         tracks = [];
         enemiesToSpawn = [];
 
+        // Prevent player from ever getting trapped inside newly spawned walls on wave transition
+        if (overlapsAnyWall(player.x, player.y, player.radius + 4)) {
+          const safe = findSafePosition(player.x, player.y, player.radius, player);
+          player.x = safe.x;
+          player.y = safe.y;
+          player.buffs.shield = Math.max(player.buffs.shield, 1.8);
+          addParticles(player.x, player.y, '#38bdf8', 16, 130, 3);
+        }
+
         const total = 4 + wave * 2;
         for (let i = 0; i < total; i++) {
           const roll = Math.random();
@@ -739,8 +1187,6 @@
 
       function resetGame() {
         score = 0;
-        player.x = W / 2;
-        player.y = H - 70;
         player.hp = player.maxHp;
         player.bodyAngle = -Math.PI / 2;
         player.turretAngle = -Math.PI / 2;
@@ -758,10 +1204,17 @@
         tracks = [];
         waveClearTimer = 0;
 
+        buildMap(1);
+        const startPos = findSafePosition(W / 2, H - 60, player.radius, player);
+        player.x = startPos.x;
+        player.y = startPos.y;
+
         spawnWave(1);
         state = 'playing';
         menuOverlay.classList.add('hidden');
         pauseBtn.textContent = '⏸ 暂停';
+        bgmStep = 0;
+        startBgm();
         updateHud();
       }
 
@@ -797,45 +1250,6 @@
           pills.push(`<span class="pill speed">🚀 加速 ${player.buffs.speed.toFixed(1)}s</span>`);
         }
         buffPills.innerHTML = pills.join('');
-      }
-
-      // Collision helpers
-      function circleRectCollide(cx, cy, r, rect) {
-        const closestX = Math.max(rect.x, Math.min(cx, rect.x + rect.w));
-        const closestY = Math.max(rect.y, Math.min(cy, rect.y + rect.h));
-        const dx = cx - closestX;
-        const dy = cy - closestY;
-        return dx * dx + dy * dy < r * r;
-      }
-
-      function canOccupy(x, y, r, ignoreEntity = null) {
-        if (x - r < 8 || x + r > W - 8 || y - r < 8 || y + r > H - 8) return false;
-        for (const w of walls) {
-          if (circleRectCollide(x, y, r, w)) return false;
-        }
-        if (ignoreEntity !== player) {
-          const dx = x - player.x;
-          const dy = y - player.y;
-          if (Math.hypot(dx, dy) < r + player.radius - 2) return false;
-        }
-        for (const e of enemies) {
-          if (e === ignoreEntity) continue;
-          const dx = x - e.x;
-          const dy = y - e.y;
-          if (Math.hypot(dx, dy) < r + e.radius - 2) return false;
-        }
-        return true;
-      }
-
-      function moveWithCollision(entity, vx, vy, dt) {
-        const nx = entity.x + vx * dt;
-        if (canOccupy(nx, entity.y, entity.radius, entity)) {
-          entity.x = nx;
-        }
-        const ny = entity.y + vy * dt;
-        if (canOccupy(entity.x, ny, entity.radius, entity)) {
-          entity.y = ny;
-        }
       }
 
       function addParticles(x, y, color, count = 12, speed = 160, size = 3.5) {
@@ -882,14 +1296,19 @@
       }
 
       function spawnEnemy(type) {
+        const cfg = {
+          scout:  { hp: 35, speed: 125, fireRate: 1.5, bulletSpeed: 330, dmg: 12, color: '#fb7185', score: 100, radius: 16 },
+          sniper: { hp: 50, speed: 95,  fireRate: 1.25, bulletSpeed: 470, dmg: 18, color: '#f59e0b', score: 180, radius: 16 },
+          heavy:  { hp: 110, speed: 70, fireRate: 1.9, bulletSpeed: 300, dmg: 25, color: '#a855f7', score: 300, radius: 19 }
+        }[type];
+
         const spawnPoints = [
-          { x: 60, y: 55 },
-          { x: W / 2, y: 55 },
-          { x: W - 60, y: 55 },
-          { x: 60, y: H / 2 },
-          { x: W - 60, y: H / 2 }
+          { x: 60, y: 48 },
+          { x: W / 2, y: 48 },
+          { x: W - 60, y: 48 },
+          { x: 52, y: H / 2 },
+          { x: W - 52, y: H / 2 }
         ];
-        // Shuffle spawn points
         for (let i = spawnPoints.length - 1; i > 0; i--) {
           const j = Math.floor(Math.random() * (i + 1));
           [spawnPoints[i], spawnPoints[j]] = [spawnPoints[j], spawnPoints[i]];
@@ -897,18 +1316,19 @@
 
         let spot = null;
         for (const pt of spawnPoints) {
-          if (Math.hypot(pt.x - player.x, pt.y - player.y) > 190 && canOccupy(pt.x, pt.y, 19)) {
+          if (Math.hypot(pt.x - player.x, pt.y - player.y) > 190 && canOccupy(pt.x, pt.y, cfg.radius + 4)) {
             spot = pt;
             break;
           }
         }
+        if (!spot) {
+          // Fallback: pick a safe spot near top edge away from player
+          const candidate = findSafePosition(100 + Math.random() * (W - 200), 48, cfg.radius);
+          if (Math.hypot(candidate.x - player.x, candidate.y - player.y) > 160 && canOccupy(candidate.x, candidate.y, cfg.radius + 2)) {
+            spot = candidate;
+          }
+        }
         if (!spot) return false;
-
-        const cfg = {
-          scout:  { hp: 35, speed: 125, fireRate: 1.5, bulletSpeed: 330, dmg: 12, color: '#fb7185', score: 100, radius: 16 },
-          sniper: { hp: 50, speed: 95,  fireRate: 1.25, bulletSpeed: 470, dmg: 18, color: '#f59e0b', score: 180, radius: 16 },
-          heavy:  { hp: 110, speed: 70, fireRate: 1.9, bulletSpeed: 300, dmg: 25, color: '#a855f7', score: 300, radius: 19 }
-        }[type];
 
         enemies.push({
           type,
@@ -972,7 +1392,6 @@
       function update(dt) {
         if (state !== 'playing') return;
 
-        // Timers
         if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 28);
         if (player.cooldown > 0) player.cooldown -= dt;
         if (player.recoil > 0) player.recoil = Math.max(0, player.recoil - dt * 25);
@@ -1012,13 +1431,14 @@
             tracks.push({ x: player.x, y: player.y, angle: player.bodyAngle, life: 4.5 });
             if (tracks.length > 140) tracks.shift();
           }
+        } else if (overlapsAnyWall(player.x, player.y, player.radius)) {
+          separateFromWalls(player);
         }
 
         // Turret aiming
         if (mouse.active && !touchJoy.active) {
           player.turretAngle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
         } else if (enemies.length > 0 && touchJoy.active) {
-          // Smart assist aiming toward nearest enemy on touch
           let nearest = null;
           let minD = Infinity;
           for (const e of enemies) {
@@ -1069,6 +1489,9 @@
 
         // Check wave clear
         if (enemiesToSpawn.length === 0 && enemies.length === 0) {
+          if (waveClearTimer === 0) {
+            playSound('waveClear');
+          }
           waveClearTimer += dt;
           if (waveClearTimer >= 1.5) {
             waveClearTimer = 0;
@@ -1132,8 +1555,8 @@
               const w = walls[wi];
               if (circleRectCollide(b.x, b.y, b.radius, w)) {
                 remove = true;
-                playSound('hit');
                 if (w.type === 'brick') {
+                  playSound('hitBrick');
                   w.hp -= 1;
                   addParticles(b.x, b.y, '#fb923c', 7, 130, 3);
                   if (w.hp <= 0) {
@@ -1141,6 +1564,7 @@
                     walls.splice(wi, 1);
                   }
                 } else {
+                  playSound('hitSteel');
                   addParticles(b.x, b.y, '#94a3b8', 6, 120, 2.5);
                 }
                 break;
@@ -1176,7 +1600,7 @@
             if (Math.hypot(b.x - player.x, b.y - player.y) < b.radius + player.radius) {
               remove = true;
               if (player.buffs.shield > 0) {
-                playSound('hit');
+                playSound('shieldHit');
                 addParticles(b.x, b.y, '#38bdf8', 10, 140, 3);
               } else {
                 player.hp -= b.damage;
@@ -1186,6 +1610,7 @@
                 hudDirty = true;
                 if (player.hp <= 0) {
                   player.hp = 0;
+                  stopBgm();
                   playSound('gameover');
                   addParticles(player.x, player.y, '#38bdf8', 32, 240, 5);
                   addParticles(player.x, player.y, '#f97316', 22, 190, 4);
@@ -1275,7 +1700,6 @@
             ctx.lineWidth = 1.5;
             ctx.strokeRect(w.x + 2, w.y + 2, w.w - 4, w.h - 4);
 
-            // Brick mortar lines
             ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
             ctx.beginPath();
             ctx.moveTo(w.x + 2, w.y + w.h / 2);
@@ -1299,7 +1723,6 @@
         ctx.save();
         ctx.translate(t.x, t.y);
 
-        // Shield aura
         if (isPlayer && t.buffs.shield > 0) {
           ctx.beginPath();
           ctx.arc(0, 0, t.radius + 9, 0, Math.PI * 2);
@@ -1310,18 +1733,15 @@
           ctx.stroke();
         }
 
-        // Body
         ctx.save();
         ctx.rotate(t.bodyAngle);
         const bw = t.radius * 1.9;
         const bh = t.radius * 1.55;
 
-        // Treads
         ctx.fillStyle = '#1e293b';
         ctx.fillRect(-bw / 2, -bh / 2 - 3, bw, 6);
         ctx.fillRect(-bw / 2, bh / 2 - 3, bw, 6);
 
-        // Hull
         ctx.fillStyle = darkColor;
         ctx.strokeStyle = primaryColor;
         ctx.lineWidth = 2;
@@ -1331,7 +1751,6 @@
         ctx.stroke();
         ctx.restore();
 
-        // Turret
         ctx.save();
         ctx.rotate(t.turretAngle);
         const recoilShift = t.recoil || 0;
@@ -1347,7 +1766,6 @@
         ctx.stroke();
         ctx.restore();
 
-        // Enemy HP bar
         if (!isPlayer && t.hp < t.maxHp) {
           const w = 32;
           ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
@@ -1397,7 +1815,6 @@
 
         drawGrid();
 
-        // Tracks
         for (const tr of tracks) {
           ctx.save();
           ctx.translate(tr.x, tr.y);
@@ -1411,7 +1828,6 @@
         drawWalls();
         drawPowerups();
 
-        // Tanks
         for (const e of enemies) {
           drawTank(e, e.color, '#1e1b2e', false);
         }
@@ -1419,7 +1835,6 @@
           drawTank(player, '#38bdf8', '#0c4a6e', true);
         }
 
-        // Bullets
         for (const b of bullets) {
           ctx.save();
           ctx.beginPath();
@@ -1431,7 +1846,6 @@
           ctx.restore();
         }
 
-        // Particles
         for (const pt of particles) {
           ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
           ctx.fillStyle = pt.color;
@@ -1441,7 +1855,6 @@
         }
         ctx.globalAlpha = 1;
 
-        // Float texts
         for (const ft of floatTexts) {
           ctx.globalAlpha = Math.max(0, ft.life / ft.maxLife);
           ctx.font = 'bold 15px sans-serif';
@@ -1475,6 +1888,9 @@
         }
         if (e.code === 'KeyR' && state !== 'menu') {
           resetGame();
+        }
+        if (e.code === 'KeyM') {
+          toggleBgm();
         }
       });
 
@@ -1559,6 +1975,7 @@
       function togglePause() {
         if (state === 'playing') {
           state = 'paused';
+          stopBgm();
           pauseBtn.textContent = '▶ 继续';
           overlayTitle.textContent = '游戏已暂停';
           overlayDesc.textContent = '点击下方按钮或按 P / Esc 继续战斗。';
@@ -1568,6 +1985,18 @@
           state = 'playing';
           pauseBtn.textContent = '⏸ 暂停';
           menuOverlay.classList.add('hidden');
+          startBgm();
+        }
+      }
+
+      function toggleBgm() {
+        bgmEnabled = !bgmEnabled;
+        bgmBtn.textContent = bgmEnabled ? '🎵 音乐' : '🔇 音乐';
+        bgmBtn.classList.toggle('muted', !bgmEnabled);
+        if (bgmEnabled && state === 'playing') {
+          startBgm();
+        } else {
+          stopBgm();
         }
       }
 
@@ -1589,9 +2018,15 @@
         resetGame();
       });
 
+      bgmBtn.addEventListener('click', () => {
+        ensureAudio();
+        toggleBgm();
+      });
+
       soundBtn.addEventListener('click', () => {
-        soundEnabled = !soundEnabled;
-        soundBtn.textContent = soundEnabled ? '🔊 音效' : '🔇 静音';
+        sfxEnabled = !sfxEnabled;
+        soundBtn.textContent = sfxEnabled ? '🔊 音效' : '🔇 音效';
+        soundBtn.classList.toggle('muted', !sfxEnabled);
       });
 
       // Initial render behind menu
